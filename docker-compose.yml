@@ -1,0 +1,32 @@
+services:
+  redis:
+    image: redis:7-alpine
+    # appendonly = write every change to disk, so queued jobs survive a Redis restart
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: ["redis-data:/data"]
+
+  api:
+    build: .
+    environment: &env
+      REDIS_URL: redis://redis:6379/0
+      OUTPUT_DIR: /data/output
+    volumes: ["output:/data/output"]
+    ports: ["8000:8000"]
+    depends_on: [redis]
+
+  worker:                      # scale horizontally: docker compose up --scale worker=5
+    build: .
+    command: ["python", "-m", "jobqueue.worker"]
+    environment: *env
+    volumes: ["output:/data/output"]
+    depends_on: [redis]
+
+  scheduler:                   # safe to run more than one copy
+    build: .
+    command: ["python", "-m", "jobqueue.scheduler"]
+    environment: *env
+    depends_on: [redis]
+
+volumes:
+  redis-data:
+  output:

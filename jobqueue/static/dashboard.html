@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Job Queue Monitor</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1c2330; --muted:#6b7686; --line:#e3e6eb;
+          --ok:#1f9d55; --warn:#d98a00; --bad:#d0342c; --info:#2563eb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12161c; --card:#1b212b; --text:#e6e9ef; --muted:#8b96a8; --line:#2a3240; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:20px; background:var(--bg); color:var(--text);
+         font:14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; }
+  h1 { font-size:20px; margin:0 0 4px; } h2 { font-size:15px; margin:0 0 10px; }
+  .sub { color:var(--muted); margin-bottom:16px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; margin-bottom:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .num { font-size:26px; font-weight:600; } .lbl { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; margin-bottom:16px; overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; } th,td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  .pill { padding:2px 8px; border-radius:99px; font-size:12px; color:#fff; }
+  .pending{background:var(--info)} .scheduled{background:#7c5cd6} .running{background:var(--warn)}
+  .retrying{background:#c2570c} .succeeded{background:var(--ok)} .dead{background:var(--bad)}
+  button { cursor:pointer; border:1px solid var(--line); background:var(--card); color:var(--text); border-radius:6px; padding:3px 10px; }
+  .err { color:var(--bad); max-width:380px; overflow:hidden; text-overflow:ellipsis; display:inline-block; vertical-align:bottom; }
+  #status { float:right; color:var(--muted); font-size:12px; }
+</style>
+</head>
+<body>
+<h1>Job Queue Monitor <span id="status"></span></h1>
+<div class="sub">Auto-refreshes every 2 seconds</div>
+
+<div class="grid" id="counts"></div>
+
+<div class="panel"><h2>Workers</h2><table id="workers"></table></div>
+<div class="panel"><h2>Dead-letter queue</h2><table id="dlq"></table></div>
+<div class="panel"><h2>Recent jobs</h2><table id="recent"></table></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const pill = s => `<span class="pill ${esc(s)}">${esc(s)}</span>`;
+const ago = t => t ? Math.max(0, Math.round(Date.now()/1000 - t)) + "s ago" : "-";
+
+function card(label, n) { return `<div class="card"><div class="num">${n}</div><div class="lbl">${label}</div></div>`; }
+
+async function requeue(id) {
+  await fetch(`/dlq/${id}/requeue`, {method: "POST"});
+  refresh();
+}
+
+async function refresh() {
+  try {
+    const d = await (await fetch("/api/stats")).json();
+    $("counts").innerHTML =
+      Object.entries(d.queues).map(([p, n]) => card(`queue: ${p}`, n)).join("") +
+      card("delayed", d.delayed) + card("in flight", d.processing) + card("dead-letter", d.dlq) +
+      Object.entries(d.states).map(([s, n]) => card(s, n)).join("");
+
+    $("workers").innerHTML = "<tr><th>Worker</th><th>PID</th><th>Current job</th><th>Processed</th><th>Seen</th></tr>" +
+      (d.workers.length ? d.workers.map(w => `<tr><td>${esc(w.id)}</td><td>${w.pid}</td>
+        <td>${esc(w.current_job || "idle")}</td><td>${w.processed}</td><td>${ago(w.last_seen)}</td></tr>`).join("")
+        : "<tr><td colspan=5>No workers online</td></tr>");
+
+    $("dlq").innerHTML = "<tr><th>Job</th><th>Type</th><th>Attempts</th><th>Last error</th><th></th></tr>" +
+      (d.dlq_jobs.length ? d.dlq_jobs.map(j => `<tr><td>${esc(j.id.slice(0,8))}</td><td>${esc(j.type)}</td>
+        <td>${j.attempts}/${j.max_attempts}</td><td><span class="err" title="${esc(j.error)}">${esc((j.error||"").split("\n").filter(Boolean).pop())}</span></td>
+        <td><button onclick="requeue('${esc(j.id)}')">Requeue</button></td></tr>`).join("")
+        : "<tr><td colspan=5>Empty</td></tr>");
+
+    $("recent").innerHTML = "<tr><th>Job</th><th>Type</th><th>Priority</th><th>State</th><th>Attempts</th><th>Created</th></tr>" +
+      d.recent.map(j => `<tr><td>${esc(j.id.slice(0,8))}</td><td>${esc(j.type)}</td><td>${esc(j.priority)}</td>
+        <td>${pill(j.state)}</td><td>${j.attempts}/${j.max_attempts}</td><td>${ago(j.created_at)}</td></tr>`).join("");
+    $("status").textContent = "updated " + new Date().toLocaleTimeString();
+  } catch (e) { $("status").textContent = "API unreachable"; }
+}
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>
